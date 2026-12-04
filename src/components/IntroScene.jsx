@@ -93,7 +93,19 @@ export default function RoomWorld({
     const st = ROOM_STATIONS[key];
     if (!st) return;
     setCurrentStation(key);
-    targetPosRef.current.copy(st.pos);
+    const roomAspect = mountRef.current?.clientWidth / mountRef.current?.clientHeight;
+    const stationPosition = st.pos.clone();
+    const portraitView = roomAspect < 0.75;
+    if (key === 'roadmap' && portraitView) {
+      // Portrait screens need more distance to frame the full chart between the HUDs.
+      stationPosition.set(2.2, 2.25, -1.2);
+    }
+    // Keep station close-ups at a shared scale so moving around the room does not
+    // feel like the camera is suddenly zooming in and out between unrelated scenes.
+    const viewDirection = stationPosition.clone().sub(st.lookAt).normalize();
+    const viewDistance = key === 'roadmap' && portraitView ? 6.8 : portraitView ? 4.6 : 3.9;
+    stationPosition.copy(st.lookAt).addScaledVector(viewDirection, viewDistance);
+    targetPosRef.current.copy(stationPosition);
     targetLookRef.current.copy(st.lookAt);
     autoGlideRef.current = true;
     if (openPanel && onSelectStation) {
@@ -102,6 +114,14 @@ export default function RoomWorld({
   };
 
   goToStationRef.current = goToStation;
+
+  // The in-panel workflow tabs also change the room's focus so its backdrop
+  // stays matched to the content being shown.
+  useEffect(() => {
+    if (activeModule && activeModule !== currentStation && ROOM_STATIONS[activeModule]) {
+      goToStationRef.current?.(activeModule);
+    }
+  }, [activeModule, currentStation]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -118,7 +138,14 @@ export default function RoomWorld({
       0.1,
       100
     );
-    camera.position.copy(ROOM_STATIONS.center.pos);
+    const roomAspect = container.clientWidth / container.clientHeight;
+    const initialPosition = ROOM_STATIONS.center.pos.clone();
+    if (roomAspect < 0.75) {
+      const centerDirection = initialPosition.clone().sub(ROOM_STATIONS.center.lookAt).normalize();
+      initialPosition.copy(ROOM_STATIONS.center.lookAt).addScaledVector(centerDirection, 4.6);
+      targetPosRef.current.copy(initialPosition);
+    }
+    camera.position.copy(initialPosition);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -154,9 +181,41 @@ export default function RoomWorld({
     scene.add(moonLight);
 
     // --- MATERIALS ---
+    const wallTexture = createCanvasTexture((ctx, w, h) => {
+      const paint = ctx.createLinearGradient(0, 0, w, h);
+      paint.addColorStop(0, '#D9D1C2');
+      paint.addColorStop(0.52, '#D2C9B8');
+      paint.addColorStop(1, '#C9C0AF');
+      ctx.fillStyle = paint;
+      ctx.fillRect(0, 0, w, h);
+
+      // Fine, low-contrast variation keeps the painted walls from reading as flat panels.
+      for (let i = 0; i < 1100; i += 1) {
+        const x = (i * 73) % w;
+        const y = (i * 137) % h;
+        const size = 1 + (i % 2);
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(73,61,43,0.018)';
+        ctx.fillRect(x, y, size, size);
+      }
+    });
+    wallTexture.wrapS = THREE.RepeatWrapping;
+    wallTexture.wrapT = THREE.RepeatWrapping;
+    wallTexture.repeat.set(2, 1);
+
     const wallMat = new THREE.MeshStandardMaterial({
-      color: '#131924',
-      roughness: 0.85,
+      map: wallTexture,
+      color: '#F4EEE3',
+      roughness: 0.96,
+    });
+    const wallWoodMat = new THREE.MeshStandardMaterial({
+      color: '#8A694C',
+      roughness: 0.72,
+      metalness: 0,
+    });
+    const crownMat = new THREE.MeshStandardMaterial({
+      color: '#E7E0D4',
+      roughness: 0.82,
+      metalness: 0,
     });
     const trimMat = new THREE.MeshStandardMaterial({
       color: '#161B22',
@@ -168,43 +227,156 @@ export default function RoomWorld({
       metalness: 0.78,
       roughness: 0.22,
     });
+    const deskWoodTexture = createCanvasTexture((ctx, w, h) => {
+      const wood = ctx.createLinearGradient(0, 0, 0, h);
+      wood.addColorStop(0, '#76573D');
+      wood.addColorStop(0.48, '#8B6848');
+      wood.addColorStop(1, '#6E5039');
+      ctx.fillStyle = wood;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 42; i += 1) {
+        const y = (i * 37) % h;
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(224,190,148,0.13)' : 'rgba(48,32,21,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(w * 0.28, y - 5, w * 0.62, y + 4, w, y - 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(47,31,20,0.16)';
+      ctx.lineWidth = 2;
+      [82, 238, 401].forEach((x, index) => {
+        ctx.beginPath();
+        ctx.ellipse(x, 54 + index * 31, 13, 4, 0.1, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    }, 512, 256);
+
     const darkWoodMat = new THREE.MeshStandardMaterial({
-      color: '#1A202C',
-      roughness: 0.45,
-      metalness: 0.2,
+      map: deskWoodTexture,
+      color: '#F1E5D6',
+      roughness: 0.62,
+      metalness: 0,
     });
+    const deskEdgeMat = new THREE.MeshStandardMaterial({
+      color: '#59412F',
+      roughness: 0.68,
+      metalness: 0,
+    });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: '#A88950',
+      metalness: 0.56,
+      roughness: 0.34,
+    });
+
+    const floorTexture = createCanvasTexture((ctx, w, h) => {
+      const plankColors = ['#A87850', '#B18259', '#A3724B', '#B88A60'];
+      const plankHeight = 28;
+      for (let row = 0; row < Math.ceil(h / plankHeight); row += 1) {
+        const y = row * plankHeight;
+        const color = plankColors[row % plankColors.length];
+        ctx.fillStyle = color;
+        ctx.fillRect(0, y, w, plankHeight);
+
+        // Staggered end joints and restrained grain suggest real oak boards.
+        const jointOffset = row % 2 === 0 ? 0 : 72;
+        ctx.strokeStyle = 'rgba(69, 43, 27, 0.28)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, y + plankHeight - 1);
+        ctx.lineTo(w, y + plankHeight - 1);
+        ctx.stroke();
+        for (let x = jointOffset; x < w; x += 144) {
+          ctx.beginPath();
+          ctx.moveTo(x, y + 1);
+          ctx.lineTo(x, y + plankHeight - 1);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = 'rgba(255, 225, 186, 0.11)';
+        ctx.lineWidth = 1;
+        for (let grain = 0; grain < 4; grain += 1) {
+          const grainY = y + 5 + grain * 5;
+          ctx.beginPath();
+          ctx.moveTo(8, grainY);
+          ctx.bezierCurveTo(w * 0.28, grainY - 2, w * 0.62, grainY + 2, w - 8, grainY - 1);
+          ctx.stroke();
+        }
+      }
+    });
+
+    const rugTexture = createCanvasTexture((ctx, w, h) => {
+      ctx.fillStyle = '#53645D';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(207, 202, 179, 0.09)';
+      ctx.lineWidth = 1;
+      for (let y = 0; y < h; y += 5) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      for (let x = 0; x < w; x += 6) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(217, 211, 190, 0.35)';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(20, 20, w - 40, h - 40);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(29, 29, w - 58, h - 58);
+    }, 256, 256);
 
     // --- ENCLOSED 4-WALL STUDIO ROOM (9.6m x 9.6m x 4.6m) ---
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(9.6, 9.6),
-      new THREE.MeshStandardMaterial({ color: '#0D1117', roughness: 0.65 })
+      new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 0.72 })
     );
     floor.rotation.x = -Math.PI / 2;
     scene.add(floor);
 
-    // Subtle architectural rug / grid in center
+    // A woven, muted rug grounds the open study area without the old metallic outline.
     const rug = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.6, 5.6),
-      new THREE.MeshStandardMaterial({ color: '#111620', roughness: 0.9 })
+      new THREE.PlaneGeometry(5.2, 4.4),
+      new THREE.MeshStandardMaterial({ map: rugTexture, roughness: 0.98 })
     );
     rug.rotation.x = -Math.PI / 2;
     rug.position.y = 0.005;
     scene.add(rug);
 
-    const rugBorder = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(5.6, 0.01, 5.6)),
-      new THREE.LineBasicMaterial({ color: '#D4AF37' })
-    );
-    rugBorder.position.y = 0.01;
-    scene.add(rugBorder);
-
     const ceiling = new THREE.Mesh(
       new THREE.PlaneGeometry(9.6, 9.6),
-      new THREE.MeshStandardMaterial({ color: '#0B0F17', roughness: 0.9 })
+      new THREE.MeshStandardMaterial({ color: '#E9E3D8', roughness: 0.92 })
     );
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.y = 4.6;
     scene.add(ceiling);
+
+    // Low-profile flush ceiling light with a warm frosted diffuser.
+    const fixtureMount = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.2, 0.06, 24),
+      new THREE.MeshStandardMaterial({ color: '#B2A587', roughness: 0.48, metalness: 0.35 })
+    );
+    fixtureMount.position.set(0, 4.56, 0);
+    const fixtureShade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.34, 0.1, 32),
+      new THREE.MeshStandardMaterial({ color: '#E7DFD0', roughness: 0.55 })
+    );
+    fixtureShade.position.set(0, 4.48, 0);
+    const fixtureDiffuser = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.32, 0.025, 32),
+      new THREE.MeshStandardMaterial({
+        color: '#FFF3D6',
+        emissive: '#FFE2A8',
+        emissiveIntensity: 0.22,
+        roughness: 0.38,
+      })
+    );
+    fixtureDiffuser.position.set(0, 4.415, 0);
+    scene.add(fixtureMount, fixtureShade, fixtureDiffuser);
 
     // North Wall (Behind Desk, z = -4.8)
     const northWall = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 4.6), wallMat);
@@ -238,11 +410,91 @@ export default function RoomWorld({
     southBottom.position.set(0, 0.4, 4.8);
     scene.add(southLeft, southRight, southTop, southBottom);
 
-    // South Window Frame & Outside Night Confusion Tags
-    const winFrameTop = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.16, 0.25), goldMat);
-    winFrameTop.position.set(0, 3.6, 4.78);
-    const winFrameBot = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.18, 0.3), goldMat);
-    winFrameBot.position.set(0, 0.8, 4.78);
+    // Warm skirting boards and simple crown molding give the room a lived-in finish.
+    const wallFinish = new THREE.Group();
+    const addWallRail = (width, height, depth, x, y, z, material) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material);
+      rail.position.set(x, y, z);
+      wallFinish.add(rail);
+    };
+
+    // Baseboards follow each wall, with the south rail continuing under the window.
+    addWallRail(9.6, 0.18, 0.1, 0, 0.12, -4.68, wallWoodMat);
+    addWallRail(0.1, 0.18, 9.6, -4.68, 0.12, 0, wallWoodMat);
+    addWallRail(0.1, 0.18, 9.6, 4.68, 0.12, 0, wallWoodMat);
+    addWallRail(9.6, 0.18, 0.1, 0, 0.12, 4.68, wallWoodMat);
+
+    // A narrow ceiling molding softens the wall-to-ceiling joins.
+    addWallRail(9.6, 0.12, 0.12, 0, 4.48, -4.68, crownMat);
+    addWallRail(0.12, 0.12, 9.6, -4.68, 4.48, 0, crownMat);
+    addWallRail(0.12, 0.12, 9.6, 4.68, 4.48, 0, crownMat);
+    addWallRail(9.6, 0.12, 0.12, 0, 4.48, 4.68, crownMat);
+
+    // A small corkboard above the study area makes the north wall feel personal.
+    const pinboardTexture = createCanvasTexture((ctx, w, h) => {
+      ctx.fillStyle = '#A9774F';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 2600; i += 1) {
+        const x = (i * 47) % w;
+        const y = (i * 83) % h;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,224,178,0.12)' : 'rgba(60,35,20,0.1)';
+        ctx.fillRect(x, y, 2, 2);
+      }
+
+      const notes = [
+        { x: 28, y: 36, width: 124, height: 142, color: '#F3E8C8', title: 'THIS WEEK', lines: ['Study', 'Build', 'Rest'] },
+        { x: 174, y: 64, width: 132, height: 130, color: '#D8E3CB', title: 'PROJECT', lines: ['Plan →', 'Make →', 'Improve'] },
+        { x: 328, y: 30, width: 144, height: 152, color: '#E8D3C6', title: 'REMEMBER', lines: ['Small steps', 'count too'] },
+      ];
+      notes.forEach((note) => {
+        ctx.fillStyle = 'rgba(45,32,22,0.2)';
+        ctx.fillRect(note.x + 5, note.y + 6, note.width, note.height);
+        ctx.fillStyle = note.color;
+        ctx.fillRect(note.x, note.y, note.width, note.height);
+        ctx.beginPath();
+        ctx.arc(note.x + note.width / 2, note.y + 8, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#A44738';
+        ctx.fill();
+        ctx.fillStyle = '#55504A';
+        ctx.font = 'bold 17px sans-serif';
+        ctx.fillText(note.title, note.x + 10, note.y + 26);
+        ctx.font = '15px sans-serif';
+        note.lines.forEach((line, index) => ctx.fillText(line, note.x + 10, note.y + 58 + index * 23));
+      });
+    }, 512, 224);
+
+    const pinboardFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(2.9, 1.42, 0.12),
+      wallWoodMat
+    );
+    pinboardFrame.position.set(0, 2.75, -4.69);
+    const pinboardFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.72, 1.24),
+      new THREE.MeshStandardMaterial({ map: pinboardTexture, roughness: 0.98 })
+    );
+    pinboardFace.position.set(0, 2.75, -4.62);
+    scene.add(wallFinish, pinboardFrame, pinboardFace);
+
+    // A painted timber window frame, sill, and simple muntins make the opening
+    // read like a real bedroom window rather than a glass display panel.
+    const windowTrimMat = new THREE.MeshStandardMaterial({
+      color: '#E6D9C4', roughness: 0.72,
+    });
+    const winFrameTop = new THREE.Mesh(new THREE.BoxGeometry(4.55, 0.14, 0.2), windowTrimMat);
+    winFrameTop.position.set(0, 3.58, 4.72);
+    const winFrameBot = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.18, 0.34), wallWoodMat);
+    winFrameBot.position.set(0, 0.82, 4.66);
+    const windowFrameSides = [-2.22, 2.22].map((x) => {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.86, 0.2), windowTrimMat);
+      side.position.set(x, 2.2, 4.72);
+      return side;
+    });
+    const windowMuntins = [
+      new THREE.Mesh(new THREE.BoxGeometry(0.075, 2.72, 0.12), windowTrimMat),
+      new THREE.Mesh(new THREE.BoxGeometry(4.35, 0.075, 0.12), windowTrimMat),
+    ];
+    windowMuntins[0].position.set(0, 2.2, 4.72);
+    windowMuntins[1].position.set(0, 2.2, 4.72);
     const winGlass = new THREE.Mesh(
       new THREE.PlaneGeometry(4.4, 2.8),
       new THREE.MeshPhysicalMaterial({
@@ -254,33 +506,86 @@ export default function RoomWorld({
     );
     winGlass.rotation.y = Math.PI;
     winGlass.position.set(0, 2.2, 4.8);
-    scene.add(winFrameTop, winFrameBot, winGlass);
 
-    const outsideTags = [
-      { text: 'AI or Web?', pos: [-1.4, 2.8, 6.8] },
-      { text: 'What projects?', pos: [1.5, 2.4, 7.2] },
-      { text: 'No roadmap', pos: [-0.4, 1.5, 6.5] },
-    ].map(({ text, pos }) => {
-      const tex = createCanvasTexture((ctx, w, h) => {
-        ctx.fillStyle = 'rgba(22, 27, 34, 0.9)';
-        ctx.fillRect(6, 6, w - 12, h - 12);
-        ctx.strokeStyle = '#30363D';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(6, 6, w - 12, h - 12);
-        ctx.fillStyle = '#8B949E';
-        ctx.font = 'bold 30px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text, w / 2, h / 2);
-      }, 340, 90);
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: tex, transparent: true })
-      );
-      sprite.position.set(...pos);
-      sprite.scale.set(1.6, 0.45, 1);
-      scene.add(sprite);
-      return { sprite, baseY: pos[1] };
+    // Distant neighborhood at night: a soft sky, moon, and apartment lights
+    // sit beyond the glass instead of floating career prompts in the room.
+    const nightViewTexture = createCanvasTexture((ctx, w, h) => {
+      const sky = ctx.createLinearGradient(0, 0, 0, h);
+      sky.addColorStop(0, '#17283F');
+      sky.addColorStop(0.62, '#34445A');
+      sky.addColorStop(1, '#887B70');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(243,232,199,0.9)';
+      ctx.beginPath();
+      ctx.arc(w * 0.76, h * 0.23, 26, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 34; i += 1) {
+        const x = (i * 97) % w;
+        const y = (i * 53) % (h * 0.52);
+        ctx.fillStyle = `rgba(255,245,218,${0.35 + (i % 4) * 0.12})`;
+        ctx.fillRect(x, y, i % 3 === 0 ? 2 : 1, i % 3 === 0 ? 2 : 1);
+      }
+      const buildings = [
+        { x: 0, width: 105, top: 0.43, color: '#263342' },
+        { x: 92, width: 128, top: 0.34, color: '#202E3D' },
+        { x: 208, width: 100, top: 0.49, color: '#2B3743' },
+        { x: 302, width: 138, top: 0.29, color: '#24303F' },
+        { x: 430, width: 102, top: 0.41, color: '#1D2B3A' },
+        { x: 524, width: 116, top: 0.36, color: '#293645' },
+      ];
+      buildings.forEach((building, index) => {
+        const roof = h * building.top;
+        ctx.fillStyle = building.color;
+        ctx.fillRect(building.x, roof, building.width, h - roof);
+        for (let row = 0; row < 5; row += 1) {
+          for (let col = 0; col < Math.floor(building.width / 20); col += 1) {
+            if ((row * 3 + col * 5 + index) % 4 === 0) continue;
+            ctx.fillStyle = (row + col + index) % 3 === 0 ? '#D8B987' : '#A9B6BC';
+            ctx.globalAlpha = (row + col) % 2 === 0 ? 0.68 : 0.38;
+            ctx.fillRect(building.x + 9 + col * 20, roof + 12 + row * 22, 8, 11);
+          }
+        }
+      });
+      ctx.globalAlpha = 1;
+    }, 640, 320);
+    const nightView = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.5, 4.4),
+      new THREE.MeshBasicMaterial({ map: nightViewTexture, fog: false })
+    );
+    nightView.position.set(0, 2.35, 8.9);
+
+    // Linen curtains gathered to either side of the opening.
+    const curtainTexture = createCanvasTexture((ctx, w, h) => {
+      ctx.fillStyle = '#B9A88D';
+      ctx.fillRect(0, 0, w, h);
+      for (let x = 0; x < w; x += 12) {
+        ctx.fillStyle = x % 24 === 0 ? 'rgba(255,248,230,0.18)' : 'rgba(67,55,43,0.1)';
+        ctx.fillRect(x, 0, 6, h);
+      }
+      ctx.fillStyle = 'rgba(255,248,230,0.24)';
+      ctx.fillRect(0, 0, w, 16);
+    }, 128, 256);
+    const curtainMat = new THREE.MeshStandardMaterial({ map: curtainTexture, roughness: 0.98, side: THREE.DoubleSide });
+    const curtainRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.035, 4.9, 12),
+      new THREE.MeshStandardMaterial({ color: '#6D5A43', metalness: 0.28, roughness: 0.5 })
+    );
+    curtainRod.rotation.x = Math.PI / 2;
+    curtainRod.position.set(0, 3.82, 4.46);
+    const curtains = [-1.88, 1.88].map((x) => {
+      const curtain = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 2.7, 8, 1), curtainMat);
+      curtain.position.set(x, 2.14, 4.43);
+      return curtain;
     });
+    const tiebacks = [-1.88, 1.88].map((x) => {
+      const tie = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.025, 8, 20), windowTrimMat);
+      tie.position.set(x, 1.55, 4.38);
+      tie.rotation.y = Math.PI / 2;
+      return tie;
+    });
+    scene.add(nightView, winFrameTop, winFrameBot, ...windowFrameSides, ...windowMuntins,
+      winGlass, curtainRod, ...curtains, ...tiebacks);
 
     const interactiveObjects = [];
 
@@ -292,8 +597,13 @@ export default function RoomWorld({
 
     const deskTop = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 1.5), darkWoodMat);
     deskTop.position.y = 0.96;
-    const deskTrim = new THREE.Mesh(new THREE.BoxGeometry(3.82, 0.03, 1.52), goldMat);
-    deskTrim.position.y = 1.02;
+    const deskApron = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.14, 0.07), deskEdgeMat);
+    deskApron.position.set(0, 0.82, 0.69);
+    const deskSideAprons = [-1.82, 1.82].map((x) => {
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.14, 1.28), deskEdgeMat);
+      apron.position.set(x, 0.82, 0);
+      return apron;
+    });
 
     const legGeo = new THREE.BoxGeometry(0.1, 0.96, 0.1);
     [
@@ -307,12 +617,12 @@ export default function RoomWorld({
       deskGroup.add(leg);
     });
 
-    // Gold Desk Lamp
-    const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.05, 20), goldMat);
+    // Brushed brass desk lamp
+    const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.05, 20), lampMat);
     lampBase.position.set(-1.35, 1.06, -0.2);
-    const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.78, 12), goldMat);
+    const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.78, 12), lampMat);
     lampStem.position.set(-1.35, 1.45, -0.2);
-    const lampShade = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.24, 20), goldMat);
+    const lampShade = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.24, 20), lampMat);
     lampShade.position.set(-1.25, 1.82, -0.14);
     lampShade.rotation.z = -0.35;
 
@@ -354,6 +664,41 @@ export default function RoomWorld({
       new THREE.MeshStandardMaterial({ color: '#30363D', roughness: 0.35 })
     );
     mug.position.set(0.82, 1.12, 0.28);
+    const mugHandle = new THREE.Mesh(
+      new THREE.TorusGeometry(0.065, 0.012, 8, 18),
+      new THREE.MeshStandardMaterial({ color: '#30363D', roughness: 0.38 })
+    );
+    mugHandle.position.set(0.91, 1.12, 0.28);
+    const mugCoaster = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.014, 24),
+      deskEdgeMat
+    );
+    mugCoaster.position.set(0.82, 1.027, 0.28);
+
+    // A simple upholstered study chair sits in front of the desk.
+    const chairGroup = new THREE.Group();
+    chairGroup.position.set(0, 0, -1.52);
+    const chairFrameMat = new THREE.MeshStandardMaterial({ color: '#343B3D', roughness: 0.72 });
+    const chairFabricMat = new THREE.MeshStandardMaterial({ color: '#46534F', roughness: 0.96 });
+    const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 0.56), chairFabricMat);
+    chairSeat.position.set(0, 0.51, 0);
+    const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.09), chairFabricMat);
+    chairBack.position.set(0, 0.88, 0.27);
+    const chairLegGeo = new THREE.CylinderGeometry(0.024, 0.032, 0.48, 10);
+    [-0.23, 0.23].forEach((x) => {
+      [-0.2, 0.2].forEach((z) => {
+        const leg = new THREE.Mesh(chairLegGeo, chairFrameMat);
+        leg.position.set(x, 0.24, z);
+        chairGroup.add(leg);
+      });
+    });
+    const chairBackSupports = [-0.24, 0.24].map((x) => {
+      const support = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.62, 0.045), chairFrameMat);
+      support.position.set(x, 0.78, 0.25);
+      return support;
+    });
+    chairGroup.add(chairSeat, chairBack, ...chairBackSupports);
+    scene.add(chairGroup);
 
     // Glowing CareerOS Laptop
     const laptopBase = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.04, 0.88), trimMat);
@@ -402,11 +747,14 @@ export default function RoomWorld({
 
     deskGroup.add(
       deskTop,
-      deskTrim,
+      deskApron,
+      ...deskSideAprons,
       lampBase,
       lampStem,
       lampShade,
       mug,
+      mugHandle,
+      mugCoaster,
       laptopBase,
       laptopLid,
       laptopDisplay
@@ -417,59 +765,129 @@ export default function RoomWorld({
     // STATION 2 (WEST WALL): 12-WEEK ROADMAP BOARD & STICKY NOTES
     // =========================================================
     const roadmapTex = createCanvasTexture((ctx, w, h) => {
-      ctx.fillStyle = '#161B22';
+      // Cork backing surrounds a printed planner pinned to the student-room wall.
+      ctx.fillStyle = '#A97953';
       ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#D4AF37';
-      ctx.lineWidth = 10;
-      ctx.strokeRect(14, 14, w - 28, h - 28);
+      for (let i = 0; i < 900; i += 1) {
+        const x = (i * 47) % w;
+        const y = (i * 83) % h;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,224,178,0.1)' : 'rgba(60,35,20,0.08)';
+        ctx.fillRect(x, y, 2, 2);
+      }
 
-      ctx.fillStyle = '#D4AF37';
-      ctx.font = 'bold 32px sans-serif';
-      ctx.fillText('12-WEEK PLACEMENT ROADMAP', 44, 72);
-      ctx.fillStyle = '#8B949E';
-      ctx.font = '18px monospace';
-      ctx.fillText('CLICK WALL BOARD TO OPEN CHECKLIST & SKILL GAP', 44, 106);
+      ctx.fillStyle = 'rgba(48, 31, 20, 0.18)';
+      ctx.fillRect(32, 28, w - 58, h - 48);
+      ctx.fillStyle = '#F3EDE0';
+      ctx.fillRect(24, 20, w - 58, h - 48);
+      ctx.strokeStyle = '#D3C8B4';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(24, 20, w - 58, h - 48);
 
-      const nodes = [
-        { x: 130, y: 210, label: 'WK 1-4: Foundations', done: true },
-        { x: 380, y: 290, label: 'WK 5-8: Core Stack', done: true },
-        { x: 630, y: 210, label: 'WK 9-12: Interviews', done: false },
+      // Colored push pins hold the paper in place.
+      [[40, 32], [w - 56, 32]].forEach(([x, y], index) => {
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = index === 0 ? '#B65345' : '#567666';
+        ctx.fill();
+      });
+
+      ctx.fillStyle = '#40564D';
+      ctx.fillRect(42, 42, w - 94, 62);
+      ctx.fillStyle = '#F8F4EA';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText('12-WEEK STUDY PLAN', 60, 72);
+      ctx.fillStyle = '#E2E6DB';
+      ctx.font = '15px sans-serif';
+      ctx.fillText('Learn a little • build often • review weekly', 60, 92);
+
+      const phases = [
+        {
+          title: 'FOUNDATIONS',
+          tint: '#E2E9DD',
+          accent: '#6F8C72',
+          weeks: [
+            'Core concepts',
+            'Problem solving',
+            'SQL & data basics',
+            'APIs & Git',
+          ],
+        },
+        {
+          title: 'BUILD',
+          tint: '#F0E3CF',
+          accent: '#B27A4D',
+          weeks: [
+            'Frontend features',
+            'Backend practice',
+            'Build a project',
+            'Test & improve',
+          ],
+        },
+        {
+          title: 'GET READY',
+          tint: '#DFE8EB',
+          accent: '#66838A',
+          weeks: [
+            'Resume review',
+            'System design',
+            'Mock interviews',
+            'Apply & reflect',
+          ],
+        },
       ];
 
-      ctx.strokeStyle = '#D4AF37';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(nodes[0].x, nodes[0].y);
-      ctx.lineTo(nodes[1].x, nodes[1].y);
-      ctx.lineTo(nodes[2].x, nodes[2].y);
-      ctx.stroke();
+      const columnWidth = 214;
+      phases.forEach((phase, phaseIndex) => {
+        const x = 42 + phaseIndex * 224;
+        ctx.fillStyle = phase.tint;
+        ctx.fillRect(x, 118, columnWidth, 276);
+        ctx.fillStyle = phase.accent;
+        ctx.fillRect(x, 118, columnWidth, 34);
+        ctx.fillStyle = '#FFFDF8';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText(phase.title, x + 12, 141);
 
-      nodes.forEach((n) => {
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, 24, 0, Math.PI * 2);
-        ctx.fillStyle = n.done ? '#D4AF37' : '#0D1117';
-        ctx.fill();
-        ctx.strokeStyle = '#D4AF37';
-        ctx.lineWidth = 4;
-        ctx.stroke();
-
-        ctx.fillStyle = '#F0F6FC';
-        ctx.font = 'bold 18px sans-serif';
-        ctx.fillText(n.label, n.x - 80, n.y + 52);
+        phase.weeks.forEach((focus, weekIndex) => {
+          const week = phaseIndex * 4 + weekIndex + 1;
+          const y = 160 + weekIndex * 56;
+          ctx.fillStyle = '#FBF8F1';
+          ctx.fillRect(x + 7, y, columnWidth - 14, 48);
+          ctx.strokeStyle = '#D9D0C2';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 7, y, columnWidth - 14, 48);
+          ctx.strokeStyle = '#8D9C87';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 16, y + 15, 16, 16);
+          ctx.fillStyle = '#7E776D';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(`WEEK ${String(week).padStart(2, '0')}`, x + 42, y + 19);
+          ctx.fillStyle = '#3F4741';
+          ctx.font = '15px sans-serif';
+          ctx.fillText(focus, x + 42, y + 37);
+        });
       });
+
+      ctx.fillStyle = '#81796D';
+      ctx.font = 'italic 13px sans-serif';
+      ctx.fillText('Tick off each week as you go', 44, 420);
     }, 768, 460);
 
+    const roadmapFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 2.2, 3.58),
+      darkWoodMat
+    );
+    roadmapFrame.position.set(-4.67, 2.25, -1.2);
     const roadmapBoard = new THREE.Mesh(
       new THREE.PlaneGeometry(3.4, 2.05),
-      new THREE.MeshStandardMaterial({ map: roadmapTex, roughness: 0.35 })
+      new THREE.MeshStandardMaterial({ map: roadmapTex, roughness: 0.92 })
     );
     roadmapBoard.rotation.y = Math.PI / 2;
-    roadmapBoard.position.set(-4.74, 2.25, -1.2);
+    roadmapBoard.position.set(-4.59, 2.25, -1.2);
     roadmapBoard.userData = {
       station: 'roadmap',
       hoverTitle: 'Open 2. Skill-Gap & 12-Week Roadmap',
     };
-    scene.add(roadmapBoard);
+    scene.add(roadmapFrame, roadmapBoard);
     interactiveObjects.push(roadmapBoard);
 
     // =========================================================
@@ -517,6 +935,73 @@ export default function RoomWorld({
     scene.add(portfolioBoard);
     interactiveObjects.push(portfolioBoard);
 
+    // A student project shelf frames the portfolio board like a real display
+    // shelf, with a few books and personal objects to break up the flat wall.
+    const shelfGroup = new THREE.Group();
+    const shelfBoard = (y) => {
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 3.55), darkWoodMat);
+      board.position.set(4.51, y, -1.2);
+      shelfGroup.add(board);
+      const frontLip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.12, 3.55), deskEdgeMat);
+      frontLip.position.set(4.29, y + 0.015, -1.2);
+      shelfGroup.add(frontLip);
+    };
+    shelfBoard(1.14);
+    shelfBoard(3.34);
+    [-2.91, 0.51].forEach((z) => {
+      const upright = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.3, 0.12), darkWoodMat);
+      upright.position.set(4.54, 2.24, z);
+      shelfGroup.add(upright);
+      [1.2, 3.29].forEach((y) => {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.045), deskEdgeMat);
+        bracket.position.set(4.37, y, z + (z < -1 ? 0.08 : -0.08));
+        shelfGroup.add(bracket);
+      });
+    });
+
+    const shelfBookColors = ['#71816C', '#B47C55', '#596D7B', '#A45F50', '#D2BE91'];
+    shelfBookColors.forEach((color, index) => {
+      const height = 0.42 + (index % 3) * 0.09;
+      const book = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, height, 0.15 + (index % 2) * 0.025),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.86 })
+      );
+      book.position.set(4.43, 1.2 + height / 2, -2.38 + index * 0.19);
+      book.rotation.x = (index % 2 ? 1 : -1) * 0.035;
+      shelfGroup.add(book);
+      const spineLine = new THREE.Mesh(new THREE.BoxGeometry(0.012, height * 0.72, 0.17), windowTrimMat);
+      spineLine.position.set(4.309, book.position.y, book.position.z);
+      shelfGroup.add(spineLine);
+    });
+
+    // Small potted plant and a framed snapshot on the top ledge.
+    const pot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.13, 0.1, 0.22, 16),
+      new THREE.MeshStandardMaterial({ color: '#B56F50', roughness: 0.88 })
+    );
+    pot.position.set(4.43, 3.505, 0.03);
+    const plantStemMat = new THREE.MeshStandardMaterial({ color: '#56735B', roughness: 0.9 });
+    const plantLeaves = [-0.18, -0.08, 0, 0.1, 0.2].map((offset, index) => {
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), plantStemMat);
+      leaf.scale.set(0.65, 1.5, 0.65);
+      leaf.position.set(4.42 + (index % 2 ? 0.07 : -0.07), 3.7 + (index % 3) * 0.075, offset);
+      leaf.rotation.z = offset * 2;
+      return leaf;
+    });
+    const snapshotFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.56, 0.46),
+      wallWoodMat
+    );
+    snapshotFrame.position.set(4.53, 3.65, -2.35);
+    const snapshot = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.38, 0.48),
+      new THREE.MeshStandardMaterial({ color: '#B7C5B4', roughness: 0.8 })
+    );
+    snapshot.rotation.y = -Math.PI / 2;
+    snapshot.position.set(4.475, 3.65, -2.35);
+    shelfGroup.add(pot, snapshotFrame, snapshot, ...plantLeaves);
+    scene.add(shelfGroup);
+
     // =========================================================
     // STATION 4 (SOUTH-EAST): MOCK INTERVIEW & READINESS WALL
     // =========================================================
@@ -556,13 +1041,66 @@ export default function RoomWorld({
     scene.add(interviewPanel);
     interactiveObjects.push(interviewPanel);
 
-    // Studio Mic Stand next to Interview Booth
-    const micBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.25, 0.05, 20), trimMat);
-    micBase.position.set(3.9, 0.025, 2.5);
-    const micPole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.45, 12), goldMat);
-    micPole.position.set(3.9, 0.75, 2.5);
-    const micHead = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 16), goldMat);
-    micHead.position.set(3.9, 1.5, 2.5);
+    // Compact acoustic interview booth: felt side wings, a soft overhead
+    // canopy, a small counter, and a waiting chair make the station feel usable.
+    const boothFeltMat = new THREE.MeshStandardMaterial({ color: '#46544E', roughness: 0.98 });
+    const boothWoodMat = new THREE.MeshStandardMaterial({ map: deskWoodTexture, roughness: 0.66 });
+    const boothGroup = new THREE.Group();
+    [1.38, 3.62].forEach((z) => {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.96, 2.32, 0.14), boothFeltMat);
+      wing.position.set(4.24, 1.9, z);
+      boothGroup.add(wing);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.34, 0.17), boothWoodMat);
+      edge.position.set(3.76, 1.9, z);
+      boothGroup.add(edge);
+    });
+    const boothCanopy = new THREE.Mesh(
+      new THREE.BoxGeometry(1.12, 0.12, 2.48),
+      boothWoodMat
+    );
+    boothCanopy.position.set(4.27, 3.12, 2.5);
+    const boothCanopyUnderside = new THREE.Mesh(
+      new THREE.BoxGeometry(0.94, 0.025, 2.28),
+      new THREE.MeshStandardMaterial({ color: '#D6CDBD', roughness: 0.92 })
+    );
+    boothCanopyUnderside.position.set(4.27, 3.045, 2.5);
+
+    // A slim counter below the wall display keeps the booth functional but open.
+    const boothCounter = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.1, 1.22), boothWoodMat);
+    boothCounter.position.set(4.48, 1.03, 2.5);
+    const boothCounterApron = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.3, 1.08), deskEdgeMat);
+    boothCounterApron.position.set(4.63, 0.83, 2.5);
+    const boothCounterSupports = [1.98, 3.02].map((z) => {
+      const support = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.82, 0.07), deskEdgeMat);
+      support.position.set(4.65, 0.47, z);
+      return support;
+    });
+
+    // A simple upholstered chair faces the readiness display.
+    const boothChairMat = new THREE.MeshStandardMaterial({ color: '#58635C', roughness: 0.95 });
+    const boothSeat = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.12, 0.62), boothChairMat);
+    boothSeat.position.set(3.46, 0.55, 2.5);
+    const boothBack = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.62), boothChairMat);
+    // The back faces the room entrance, leaving the seated side pointed at the counter.
+    boothBack.position.set(3.15, 0.94, 2.5);
+    const boothSeatLegs = [2.27, 2.73].flatMap((z) => [
+      [3.24, z], [3.67, z],
+    ]).map(([x, z]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.5, 8), trimMat);
+      leg.position.set(x, 0.27, z);
+      return leg;
+    });
+    boothGroup.add(boothCanopy, boothCanopyUnderside, boothCounter, boothCounterApron,
+      ...boothCounterSupports, boothSeat, boothBack, ...boothSeatLegs);
+    scene.add(boothGroup);
+
+    // A small tabletop mic sits on the counter, clear of the path from the chair.
+    const micBase = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.05, 20), trimMat);
+    micBase.position.set(4.46, 1.105, 2.5);
+    const micPole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.38, 12), goldMat);
+    micPole.position.set(4.46, 1.31, 2.5);
+    const micHead = new THREE.Mesh(new THREE.SphereGeometry(0.065, 16, 16), goldMat);
+    micHead.position.set(4.46, 1.55, 2.5);
     scene.add(micBase, micPole, micHead);
 
     // --- CONTROLS: WASD WALK + MOUSE DRAG LOOK + CLICK OBJECTS ---
@@ -649,11 +1187,6 @@ export default function RoomWorld({
     const animate = () => {
       const delta = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
-
-      outsideTags.forEach((item, idx) => {
-        item.sprite.position.y =
-          item.baseY + Math.sin(elapsed * 1.5 + idx * 1.3) * 0.08;
-      });
 
       if (autoGlideRef.current) {
         camera.position.lerp(targetPosRef.current, delta * 3.2);
