@@ -40,7 +40,12 @@ src/
 ├── App.jsx                   # App state, readiness score, station panels
 ├── main.jsx                  # React entry point
 ├── data/
-│   └── fallbackEngine.js     # Sample data and deterministic offline results
+│   ├── fallbackEngine.js     # Sample data and deterministic offline results
+│   ├── readiness.js          # Weighted readiness score calculation
+│   ├── portfolioScoring.js   # ATS keyword selection and matching
+│   ├── fallbackEngine.test.js
+│   ├── readiness.test.js
+│   └── portfolioScoring.test.js
 ├── services/
 │   └── geminiApi.js          # Groq/Gemini requests and AI response handling
 └── components/
@@ -82,6 +87,16 @@ The function tries Groq first and Gemini if Groq is unavailable. Either provider
 You can also enter a personal Groq or Gemini key through the app's **AI Key** control. The app stores that key in browser `sessionStorage`; the profile and workspace are saved in `localStorage` under `careeros_state_v1`.
 
 The AI proxy checks the request origin when `ALLOWED_ORIGIN` is set, validates the prompt, limits prompt size, and throttles repeated requests.
+
+## Tests
+
+Run the automated unit tests with Node's built-in test runner; no extra test package is required:
+
+```bash
+npm test
+```
+
+The suite covers fallback career analysis and interview scoring, weighted readiness calculations, and ATS keyword selection and matching, including empty inputs and score boundaries.
 
 ## Build and preview
 

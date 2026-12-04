@@ -7,10 +7,7 @@ import {
   Wand2,
   Sparkles,
 } from 'lucide-react';
-
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const hasTerm = (text, term) =>
-  new RegExp(`(^|[^a-z0-9])${esc(term)}([^a-z0-9]|$)`, 'i').test(text);
+import { analyzeAtsMatch, buildTargetKeywords } from '../data/portfolioScoring.js';
 
 export default function PortfolioTab({
   activeTrack,
@@ -28,45 +25,15 @@ export default function PortfolioTab({
   const [rewrittenBullets, setRewrittenBullets] = useState([]);
 
   const targetKeywords = useMemo(() => {
-    const jdWords = jobDescription
-      .split(/[\s,.;:()/]+/)
-      .map((w) => w.trim())
-      .filter((w) => w.length > 2);
-
-    const basePool =
-      activeTrack?.atsKeywords?.length > 0
-        ? activeTrack.atsKeywords
-        : atsKeywords || [];
-
-    const combined = [...basePool];
-    ['Redis', 'Docker', 'PostgreSQL', 'CI/CD', 'TypeScript', 'Microservices'].forEach(
-      (tech) => {
-        if (
-          jdWords.some((w) => w.toLowerCase() === tech.toLowerCase()) &&
-          !combined.some((c) => c.toLowerCase() === tech.toLowerCase())
-        ) {
-          combined.push(tech);
-        }
-      }
+    return buildTargetKeywords(
+      jobDescription,
+      activeTrack?.atsKeywords || [],
+      atsKeywords || []
     );
-    return combined;
   }, [jobDescription, activeTrack, atsKeywords]);
 
   const atsAnalysis = useMemo(() => {
-    const matched = targetKeywords.filter((kw) => {
-      const root = kw.split(' ')[0];
-      return (
-        hasTerm(resumeDraft, kw) ||
-        (kw.includes(' ') && root.length > 3 && hasTerm(resumeDraft, root))
-      );
-    });
-    const missing = targetKeywords.filter((kw) => !matched.includes(kw));
-    const score =
-      targetKeywords.length > 0
-        ? Math.min(100, Math.round((matched.length / targetKeywords.length) * 100))
-        : 50;
-
-    return { matched, missing, score };
+    return analyzeAtsMatch(resumeDraft, targetKeywords);
   }, [resumeDraft, targetKeywords]);
 
   const handleCopy = async (text, id) => {
