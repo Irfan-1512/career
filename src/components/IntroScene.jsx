@@ -489,7 +489,7 @@ export default function RoomWorld({
       ctx.font = '18px monospace';
       ctx.fillText('CLICK TO GENERATE PROJECTS & SCORE RESUME BULLETS', 42, 104);
 
-      ['Project 01: Full-Stack SaaS', 'Project 02: Distributed API', 'ATS Keyword Fit: 82%'].forEach(
+      ['Project 01: Full-Stack SaaS', 'Project 02: Distributed API', 'ATS Keyword Fit: score your resume'].forEach(
         (item, idx) => {
           const y = 145 + idx * 92;
           ctx.fillStyle = '#0D1117';

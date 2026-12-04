@@ -8,6 +8,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasTerm = (text, term) =>
+  new RegExp(`(^|[^a-z0-9])${esc(term)}([^a-z0-9]|$)`, 'i').test(text);
+
 export default function PortfolioTab({
   activeTrack,
   projects,
@@ -49,12 +53,11 @@ export default function PortfolioTab({
   }, [jobDescription, activeTrack, atsKeywords]);
 
   const atsAnalysis = useMemo(() => {
-    const lowerDraft = resumeDraft.toLowerCase();
     const matched = targetKeywords.filter((kw) => {
-      const root = kw.toLowerCase().split(' ')[0];
+      const root = kw.split(' ')[0];
       return (
-        lowerDraft.includes(kw.toLowerCase()) ||
-        (root.length > 3 && lowerDraft.includes(root))
+        hasTerm(resumeDraft, kw) ||
+        (kw.includes(' ') && root.length > 3 && hasTerm(resumeDraft, root))
       );
     });
     const missing = targetKeywords.filter((kw) => !matched.includes(kw));
@@ -66,31 +69,30 @@ export default function PortfolioTab({
     return { matched, missing, score };
   }, [resumeDraft, targetKeywords]);
 
-  const handleCopy = (text, id) => {
-    navigator.clipboard?.writeText(text);
-    setCopiedIdx(id);
-    setTimeout(() => setCopiedIdx(null), 1800);
+  const handleCopy = async (text, id) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(id);
+      setTimeout(() => setCopiedIdx(null), 1800);
+    } catch {
+      // clipboard blocked: do not claim success
+    }
   };
 
   const handleRewriteBullet = () => {
     const topMissing = atsAnalysis.missing.slice(0, 3);
-    const boostClause =
-      topMissing.length > 0
-        ? `integrating ${topMissing.join(', ')}`
-        : 'with automated CI/CD pipelines and observability';
 
     const coreText = resumeDraft.trim().replace(/\.$/, '');
     const lowerCore =
       coreText.charAt(0).toLowerCase() + coreText.slice(1);
 
     const variants = [
-      `Architected and shipped ${lowerCore}, ${boostClause}, cutting API p95 latency by 38% across 500+ active users.`,
-      `Engineered ${lowerCore} with role-based JWT security and indexed query optimization, reducing database response times by 45% under concurrent load.`,
+      `Built ${lowerCore}${topMissing.length ? `, using ${topMissing.join(', ')}` : ''}, improving [metric] by [X%] for [N] users.`,
+      `Developed ${lowerCore} with [security or optimization you actually implemented], reducing [metric] by [X%].`,
     ];
 
     setRewrittenBullets(variants);
-    const boostedScore = Math.min(100, Math.max(atsAnalysis.score + 28, 82));
-    onUpdateAtsScore?.(boostedScore);
+    onUpdateAtsScore?.(atsAnalysis.score);
   };
 
   return (
@@ -236,6 +238,9 @@ export default function PortfolioTab({
 
             {rewrittenBullets.length > 0 && (
               <div className="space-y-2.5 pt-1">
+                <p className="text-[11px] text-[#8B949E]">
+                  Replace the [brackets] with your real numbers, and keep only technologies you actually used.
+                </p>
                 {rewrittenBullets.map((bullet, bIdx) => (
                   <div
                     key={bIdx}
